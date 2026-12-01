@@ -2908,8 +2908,10 @@
             @if($proposal->differentiator_enabled)
             <div class="text-center">
                 <h2 class="differentiator-pulse text-[1.7rem] sm:text-[2.7rem] lg:text-[3.4rem] font-semibold text-white leading-tight max-w-4xl mx-auto whitespace-pre-line [text-shadow:0_2px_12px_rgba(0,0,0,0.9)]">{{ $proposal->differentiator_headline ?? '"We should have gone the custom route sooner!"' }}</h2>
-                @if($proposal->differentiator_attribution)
-                    <p class="mt-6 text-base sm:text-lg text-white/70 tracking-wide [text-shadow:0_1px_6px_rgba(0,0,0,0.9)]">{{ $proposal->differentiator_attribution }}</p>
+                {{-- Never-saved (null) falls back to the same default the settings field shows; a cleared field ('') hides it. --}}
+                @php $differentiatorAttribution = $proposal->differentiator_attribution ?? '— Almost Every Client'; @endphp
+                @if(filled($differentiatorAttribution))
+                    <p class="mt-6 text-base sm:text-lg text-white/70 tracking-wide [text-shadow:0_1px_6px_rgba(0,0,0,0.9)]">{{ $differentiatorAttribution }}</p>
                 @endif
             </div>
             @endif

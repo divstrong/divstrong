@@ -38,3 +38,8 @@ Schedule::command('hosting:renewals')
 Schedule::command('proposals:sync-invoices')
     ->hourly()
     ->withoutOverlapping();
+
+// Invoices raised in Admin › Invoices (member dues and the like): the same check.
+Schedule::command('invoices:sync')
+    ->hourly()
+    ->withoutOverlapping();

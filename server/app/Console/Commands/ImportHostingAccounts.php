@@ -21,7 +21,8 @@ use Illuminate\Support\Str;
  * ("Jane Doe", doe@their-domain) to be filled in later; placeholder addresses are never
  * sent invoices (see HostingAccount::billingEmails()).
  *
- * Re-running updates accounts by domain rather than duplicating them. --dry-run shows the
+ * Re-running updates accounts by domain (or, failing that, name) rather than duplicating them,
+ * and keeps an existing client link when a row matches no client. --dry-run shows the
  * whole plan without writing anything.
  */
 class ImportHostingAccounts extends Command
@@ -48,6 +49,7 @@ class ImportHostingAccounts extends Command
         $clients = Client::all();
         $dry = (bool) $this->option('dry-run');
         $table = [];
+        $seen = [];
         $created = 0;
 
         while (($cells = fgetcsv($handle)) !== false) {
@@ -82,9 +84,15 @@ class ImportHostingAccounts extends Command
                 $created++;
             }
 
+            // Same domain, else same name — so correcting a domain's spelling in the sheet updates
+            // the account instead of adding a second one.
+            $account = HostingAccount::where('domain', $domain)->first()
+                ?? HostingAccount::whereRaw('LOWER(name) = ?', [Str::lower($name)])->first()
+                ?? new HostingAccount;
+
             if (! $dry) {
-                HostingAccount::updateOrCreate(['domain' => $domain], [
-                    'client_id' => $client?->id,
+                $account->fill([
+                    'domain' => $domain,
                     'name' => $name,
                     'term_start' => $start->toDateString(),
                     'term_end' => $end->toDateString(),
@@ -92,7 +100,16 @@ class ImportHostingAccounts extends Command
                     'term_amount' => $total,
                     'status' => HostingAccount::STATUS_ACTIVE,
                 ]);
+
+                // Never unlink a client that was set by hand just because the sheet row matched none.
+                if ($client) {
+                    $account->client_id = $client->id;
+                }
+
+                $account->save();
             }
+
+            $seen[] = $account->id;
 
             $table[] = [
                 $name,
@@ -118,6 +135,15 @@ class ImportHostingAccounts extends Command
 
         if ($created && ! $this->option('create-clients')) {
             $this->line('Re-run with --create-clients to create clients for the unmatched rows.');
+        }
+
+        // The sheet is the list of active clients; say which active accounts it no longer has
+        // rather than cancelling them, since a missing row may just be a sheet omission.
+        $missing = HostingAccount::active()->whereNotIn('id', array_filter($seen))->orderBy('name')->get();
+
+        if ($missing->isNotEmpty()) {
+            $this->warn('Active here but not in the sheet (left unchanged — cancel them in the admin if they have left):');
+            $missing->each(fn (HostingAccount $a) => $this->line("  - {$a->name} ({$a->domain})"));
         }
 
         return self::SUCCESS;

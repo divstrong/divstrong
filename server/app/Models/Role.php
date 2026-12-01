@@ -19,6 +19,7 @@ class Role extends Model
             'clients' => 'Clients',
             'proposals' => 'Proposals',
             'hosting' => 'Hosting',
+            'invoices' => 'Invoices',
             'categories' => 'Categories',
             'services' => 'Services',
             'scope_items' => 'Scope Items',
