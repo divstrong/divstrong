@@ -1,5 +1,5 @@
 <div>
-    {{-- Loader: shown during the synchronous rescan request --}}
+    {{-- Loader: shown while the upload is saved --}}
     <div
         wire:loading.flex
         wire:target="rescan"
@@ -10,6 +10,10 @@
 
     {{-- Form / result / error: hidden during the request --}}
     <div wire:loading.remove wire:target="rescan">
+
+        @if($state === 'analyzing')
+            @include('livewire.partials.rfp-run-poller')
+        @endif
 
         {{-- FORM STATE --}}
         @if($state === 'form')

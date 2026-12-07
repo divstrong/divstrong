@@ -64,7 +64,7 @@
         <span style="position: absolute; inset: 0; border-radius: 9999px; background-color: #f87171; opacity: 0.75; animation: rfp-ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
         <span style="position: relative; display: inline-block; width: 0.625rem; height: 0.625rem; border-radius: 9999px; background-color: #ef4444;"></span>
     </span>
-    <span>Processing typically takes 30&ndash;60 seconds. Please don't close this window.</span>
+    <span>Processing typically takes less than 60 seconds&hellip;</span>
 </div>
 
 <style>

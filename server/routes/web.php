@@ -85,6 +85,16 @@ Route::post('/proposal/{uuid}/scope-draft/{token}', function (string $uuid, stri
     return response()->noContent();
 })->middleware('auth')->name('proposal.scope-draft');
 
+// Runs an RFP screen started from the admin Screen/Rescan modals, the same way: the modal fires
+// this and polls the screen's status, so the analysis can outlast the proxy's request timeout.
+Route::post('/rfp-screens/{screen}/run', function (\App\Models\RfpScreen $screen) {
+    abort_unless(auth()->user()->hasPermission('screenah'), 403);
+
+    app(\App\Actions\ScreenRfp::class)->runQueued($screen);
+
+    return response()->noContent();
+})->middleware('auth')->name('rfp-screens.run');
+
 Route::get('/proposal/{uuid}/pdf', [\App\Http\Controllers\ProposalPdfController::class, 'download'])
     ->name('proposal.pdf');
 

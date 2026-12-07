@@ -1,5 +1,5 @@
 <div>
-    {{-- Loader: shown during the synchronous screen request --}}
+    {{-- Loader: shown while the upload is saved --}}
     <div
         wire:loading.flex
         wire:target="screen"
@@ -10,6 +10,10 @@
 
     {{-- Form / result / error --}}
     <div wire:loading.remove wire:target="screen">
+
+        @if($state === 'analyzing')
+            @include('livewire.partials.rfp-run-poller')
+        @endif
 
         {{-- FORM STATE --}}
         @if($state === 'form')

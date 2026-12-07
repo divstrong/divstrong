@@ -36,7 +36,8 @@ class ClaudeService
 
         $content = $this->buildMultiDocContent($filePath, $prompt, $attachmentPaths);
 
-        $response = $this->sendWithRetry($content);
+        // Runs in a request nobody waits on (ScreenRfp::runQueued), so a long document can take its time.
+        $response = $this->sendWithRetry($content, options: ['timeout' => 600]);
 
         return $this->parseResponse($this->firstTextBlock($response));
     }

@@ -5,19 +5,42 @@ namespace App\Actions;
 use App\Filament\Resources\RfpScreenResource;
 use App\Models\RfpScreen;
 use App\Models\User;
+use App\Mail\RfpAnalysisComplete;
 use App\Services\ClaudeService;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 
 class ScreenRfp
 {
+    private const RUN_KEY = 'rfp-screen-run:';
+
+    /** An analysis still "analyzing" after this long is treated as dead (killed process, etc.). */
+    public const STALE_AFTER_MINUTES = 15;
+
     public function __construct(private ClaudeService $claude) {}
 
     public function create(User $user, UploadedFile $file, ?string $prompt = null, ?string $rfpName = null): RfpScreen
     {
+        $screen = $this->start($user, $file, $prompt, $rfpName);
+
+        $this->analyze($screen);
+
+        return $screen->fresh();
+    }
+
+    /**
+     * Store the document and record the screen as "analyzing" without running the analysis.
+     * The admin modals use this, then run analyze() in a request of its own (the
+     * rfp-screens.run route), because an analysis can outlast the proxy's request timeout.
+     */
+    public function start(User $user, UploadedFile $file, ?string $prompt = null, ?string $rfpName = null): RfpScreen
+    {
         $storedPath = $file->store('rfp-documents', 'public');
 
-        $screen = RfpScreen::create([
+        return RfpScreen::create([
             'user_id' => $user->id,
             'filename' => basename($storedPath),
             'original_filename' => $file->getClientOriginalName(),
@@ -27,13 +50,19 @@ class ScreenRfp
             'prompt' => $prompt ?: RfpScreenResource::getDefaultPrompt(),
             'status' => 'analyzing',
         ]);
+    }
+
+    public function rescan(RfpScreen $screen, ?UploadedFile $replacement = null): RfpScreen
+    {
+        $this->startRescan($screen, $replacement);
 
         $this->analyze($screen);
 
         return $screen->fresh();
     }
 
-    public function rescan(RfpScreen $screen, ?UploadedFile $replacement = null): RfpScreen
+    /** Swap in the replacement document, if any, and mark the screen "analyzing" again; see start(). */
+    public function startRescan(RfpScreen $screen, ?UploadedFile $replacement = null): void
     {
         if ($replacement) {
             $oldPath = $screen->file_path;
@@ -51,14 +80,51 @@ class ScreenRfp
             }
         }
 
-        $screen->update(['status' => 'analyzing']);
-
-        $this->analyze($screen);
-
-        return $screen->fresh();
+        $screen->update(['status' => 'analyzing', 'raw_response' => null]);
     }
 
-    private function analyze(RfpScreen $screen): void
+    /**
+     * Mark a started screen as ready for the rfp-screens.run route to analyze. The entry is
+     * taken once, so a retried or duplicated run request cannot start a second (billed) analysis.
+     */
+    public function queue(RfpScreen $screen, bool $notify): void
+    {
+        Cache::put(self::RUN_KEY . $screen->id, ['notify' => $notify], now()->addMinutes(30));
+    }
+
+    /** Run a queued analysis, then email the result if asked. Called from a request nobody waits on. */
+    public function runQueued(RfpScreen $screen): void
+    {
+        $entry = Cache::pull(self::RUN_KEY . $screen->id);
+
+        if (! is_array($entry) || $screen->status !== 'analyzing') {
+            return;
+        }
+
+        @ignore_user_abort(true);
+        @set_time_limit(0);
+
+        try {
+            $this->analyze($screen);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return;
+        }
+
+        if ($entry['notify'] ?? false) {
+            try {
+                Mail::to('jim@divstrong.com')->queue(new RfpAnalysisComplete($screen->fresh()));
+            } catch (\Throwable $mailError) {
+                Log::warning('RFP analysis email queue failed', [
+                    'rfp_screen_id' => $screen->id,
+                    'error' => $mailError->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    public function analyze(RfpScreen $screen): void
     {
         try {
             $prompt = $screen->prompt;
