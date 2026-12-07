@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\ProposalStatus;
+use App\Models\Client;
 use App\Models\Proposal;
 use App\Models\RfpScreen;
 use App\Services\Concerns\AttachesProposalTerms;
@@ -29,14 +30,19 @@ class RfpProposalBuilder
         $content = $this->claude->generateProposalContent($this->rfpContext($screen), $plan);
 
         return DB::transaction(function () use ($screen, $content, $plan, $userId) {
+            $name = trim((string) ($content['contact_name'] ?? $screen->contact_name ?? ''));
+            $email = trim((string) ($content['contact_email'] ?? $screen->contact_email ?? ''));
+            $company = trim((string) ($content['contact_company'] ?? $screen->contact_department ?? ''));
+
             $proposal = Proposal::create([
                 'user_id' => $userId ?? $screen->user_id,
+                'client_id' => $this->resolveClient($name, $email, $company)?->id,
                 'project_title' => $screen->rfp_name ?: 'Untitled Project',
                 'proposal_date' => now(),
                 'valid_until' => now()->addDays(60),
-                'client_name' => $content['contact_name'] ?? $screen->contact_name ?? '',
-                'client_email' => $content['contact_email'] ?? $screen->contact_email ?? '',
-                'client_company' => $content['contact_company'] ?? $screen->contact_department ?? '',
+                'client_name' => $name,
+                'client_email' => $email,
+                'client_company' => $company,
                 'introduction' => $content['introduction'] ?? '',
                 'cost_notes' => $content['cost_notes'] ?? $this->defaultCostNotes($plan),
                 'investment_enabled' => true,
@@ -51,6 +57,27 @@ class RfpProposalBuilder
 
             return $proposal;
         });
+    }
+
+    /**
+     * The RFP's contact becomes a real Client record so the proposal shows up
+     * in the client picker and under the client's history. Matched on email so
+     * a second RFP from the same contact reuses their record. A client needs an
+     * email; without one the proposal is left unlinked rather than writing a
+     * half client somebody has to find and fix later.
+     */
+    private function resolveClient(string $name, string $email, string $company): ?Client
+    {
+        if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return null;
+        }
+
+        return Client::whereRaw('LOWER(email) = ?', [mb_strtolower($email)])->first()
+            ?? Client::create([
+                'name' => $name ?: ($company ?: 'Unnamed'),
+                'email' => $email,
+                'company' => $company ?: null,
+            ]);
     }
 
     /**

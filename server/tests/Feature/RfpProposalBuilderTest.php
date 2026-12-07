@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\ProposalStatus;
+use App\Models\Client;
 use App\Models\RfpScreen;
 use App\Models\Setting;
 use App\Models\TermsLibrary;
@@ -224,6 +225,49 @@ class RfpProposalBuilderTest extends TestCase
         );
 
         $this->assertSame('Lead with accessibility remediation.', $claude->calledWith['plan']->scopePrompt);
+    }
+
+    public function test_the_rfp_contact_becomes_a_linked_client_record(): void
+    {
+        $screen = $this->screen();
+
+        $proposal = (new RfpProposalBuilder($this->stubClaude($this->content([1]))))
+            ->build($screen, EngagementPlan::make('sprint', 1), $screen->user_id);
+
+        $client = Client::sole();
+        $this->assertSame($client->id, $proposal->client_id);
+        $this->assertSame('Pat Reed', $client->name);
+        $this->assertSame('pat@city.gov', $client->email);
+        $this->assertSame('City of Springfield', $client->company);
+    }
+
+    public function test_an_existing_client_with_the_same_email_is_reused(): void
+    {
+        $existing = Client::create(['name' => 'Patricia Reed', 'email' => 'PAT@city.gov', 'company' => 'Springfield']);
+        $screen = $this->screen();
+
+        $proposal = (new RfpProposalBuilder($this->stubClaude($this->content([1]))))
+            ->build($screen, EngagementPlan::make('sprint', 1), $screen->user_id);
+
+        $this->assertSame(1, Client::count());
+        $this->assertSame($existing->id, $proposal->client_id);
+        $this->assertSame('Patricia Reed', $existing->fresh()->name);
+    }
+
+    public function test_no_client_is_created_without_a_contact_email(): void
+    {
+        $screen = $this->screen();
+        $screen->update(['contact_email' => null]);
+
+        $content = $this->content([1]);
+        $content['contact_email'] = null;
+
+        $proposal = (new RfpProposalBuilder($this->stubClaude($content)))
+            ->build($screen, EngagementPlan::make('sprint', 1), $screen->user_id);
+
+        $this->assertNull($proposal->client_id);
+        $this->assertSame(0, Client::count());
+        $this->assertSame('Pat Reed', $proposal->client_name);
     }
 
     public function test_a_blank_scope_prompt_is_treated_as_absent(): void
