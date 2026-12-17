@@ -491,26 +491,46 @@
 
             {{-- Company Name (large heading) --}}
             @if($isAdmin)
-                {{-- Client picker: type to filter by company, contact or email. Picking one sets
-                     editingClientId, which copies the client's details onto the proposal. --}}
+                {{-- Client / prospect picker: type to filter by company, contact or email. Picking
+                     either copies their details onto the proposal. Clients are filtered here;
+                     prospects are searched on the server. --}}
                 <div class="mb-4 inline-block relative"
                      x-data="{
                          open: false,
                          query: '',
                          active: 0,
-                         clients: @js($this->clients->map(fn ($c) => [
-                             'id' => $c->id,
-                             'label' => $c->company ?: $c->name,
-                             'detail' => collect([$c->company ? $c->name : null, $c->email])->filter()->implode(' · '),
-                         ])->values()),
-                         get current() { return this.clients.find(c => c.id === $wire.editingClientId); },
+                         tab: @js($proposal->prospect_id ? 'prospect' : 'client'),
+                         current: @js($this->currentRecipient),
+                         clients: @js($this->clientOptions),
+                         prospects: [],
+                         searching: false,
+                         searchId: 0,
+                         isCurrent(option) { return !! this.current && option.type === this.current.type && option.id === this.current.id; },
+                         async loadProspects() {
+                             if (this.tab !== 'prospect') return;
+                             const id = ++this.searchId;
+                             this.searching = true;
+                             const found = await $wire.searchProspects(this.query);
+                             // A slower, older search must not overwrite a newer one.
+                             if (id !== this.searchId) return;
+                             this.prospects = found;
+                             this.active = 0;
+                             this.searching = false;
+                         },
+                         switchTab(tab) {
+                             this.tab = tab;
+                             this.active = 0;
+                             this.loadProspects();
+                             this.$refs.search.focus();
+                         },
                          get results() {
+                             if (this.tab === 'prospect') return this.prospects;
                              const terms = this.query.toLowerCase().split(/\s+/).filter(Boolean);
                              return this.clients
                                  .filter(c => terms.every(t => (c.label + ' ' + c.detail).toLowerCase().includes(t)))
                                  .slice(0, 50);
                          },
-                         show() { this.open = true; this.query = ''; this.active = 0; this.$nextTick(() => this.$refs.search.focus()); },
+                         show() { this.open = true; this.query = ''; this.active = 0; this.loadProspects(); this.$nextTick(() => this.$refs.search.focus()); },
                          move(step) {
                              const n = this.results.length;
                              if (! n) return;
@@ -520,29 +540,41 @@
                          pick(client) {
                              if (! client) return;
                              this.open = false;
-                             if (client.id !== $wire.editingClientId) $wire.set('editingClientId', client.id);
+                             if (this.isCurrent(client)) return;
+                             this.current = client;
+                             if (client.type === 'prospect') $wire.assignProspect(client.id);
+                             else $wire.set('editingClientId', client.id);
                          },
                      }"
                      @keydown.escape.window="open = false"
                      @click.outside="open = false">
                     <button type="button" @click="open ? open = false : show()"
                             class="inline-flex items-center gap-3 bg-transparent border-0 border-b-2 border-dashed border-transparent hover:border-gray-300 text-white font-bold text-4xl sm:text-5xl lg:text-6xl text-center cursor-pointer px-2 py-1 transition-colors leading-tight">
-                        <span x-text="current ? current.label : 'Select Client'">{{ $proposal->client_company ?: ($proposal->client_name ?: 'Select Client') }}</span>
+                        <span x-text="current ? current.label : 'Select Client or Prospect'">{{ $proposal->client_company ?: ($proposal->client_name ?: 'Select Client or Prospect') }}</span>
                         <svg class="w-5 h-5 shrink-0 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
                     </button>
 
                     <div x-show="open" x-cloak x-transition.opacity
                          class="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-30 w-[min(28rem,calc(100vw-2rem))] bg-white rounded-xl shadow-2xl ring-1 ring-black/5 text-left overflow-hidden">
                         <div class="p-2 border-b border-gray-100">
+                            <div class="flex gap-2 mb-2">
+                                <button type="button" @click="switchTab('client')"
+                                        :class="tab === 'client' ? 'bg-brand text-white' : 'bg-gray-50 text-gray-500'"
+                                        class="flex-1 text-sm font-medium rounded-lg px-3 py-2 transition-colors">Clients</button>
+                                <button type="button" @click="switchTab('prospect')"
+                                        :class="tab === 'prospect' ? 'bg-brand text-white' : 'bg-gray-50 text-gray-500'"
+                                        class="flex-1 text-sm font-medium rounded-lg px-3 py-2 transition-colors">Prospects</button>
+                            </div>
                             <input x-ref="search" x-model="query" type="text" placeholder="Search company, contact or email…"
                                    @input="active = 0"
+                                   @input.debounce.300ms="loadProspects()"
                                    @keydown.arrow-down.prevent="move(1)"
                                    @keydown.arrow-up.prevent="move(-1)"
                                    @keydown.enter.prevent="pick(results[active])"
                                    class="w-full text-sm text-gray-900 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 focus:border-brand focus:ring-1 focus:ring-brand/20 outline-none">
                         </div>
                         <ul x-ref="list" class="max-h-72 overflow-y-auto py-1" role="listbox">
-                            <template x-for="(client, i) in results" :key="client.id">
+                            <template x-for="(client, i) in results" :key="client.type + client.id">
                                 <li role="option" :aria-selected="i === active"
                                     @click="pick(client)" @mouseenter="active = i"
                                     :class="i === active ? 'bg-brand/10' : ''"
@@ -551,11 +583,12 @@
                                         <p class="text-sm font-medium text-gray-900 truncate" x-text="client.label"></p>
                                         <p x-show="client.detail" class="text-xs text-gray-500 truncate" x-text="client.detail"></p>
                                     </div>
-                                    <svg x-show="current && client.id === current.id" class="w-4 h-4 text-brand shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                                    <svg x-show="isCurrent(client)" class="w-4 h-4 text-brand shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                                 </li>
                             </template>
                         </ul>
-                        <p x-show="! results.length" class="px-3 py-4 text-sm text-gray-500">No clients match “<span x-text="query"></span>”.</p>
+                        <p x-show="! results.length" class="px-3 py-4 text-sm text-gray-500"
+                           x-text="tab === 'prospect' && searching ? 'Searching…' : 'No ' + tab + 's' + (query ? ' match “' + query + '”.' : ' yet.')"></p>
                     </div>
                 </div>
             @else
@@ -1865,6 +1898,19 @@
                      x-data="{
                          catDragOver: null,
                          itemDragOver: null,
+                         catEditing: null,
+                         catName: '',
+                         startCatEdit(cat) {
+                             this.catEditing = cat;
+                             this.catName = cat;
+                         },
+                         saveCatEdit() {
+                             if (this.catEditing === null) return;
+                             const from = this.catEditing;
+                             const to = this.catName.trim();
+                             this.catEditing = null;
+                             if (to !== '' && to !== from) $wire.renameScopeCategory(from, to);
+                         },
                          handleCatDrop(e, targetCat) {
                              this.catDragOver = null;
                              const sourceCat = e.dataTransfer.getData('category');
@@ -1895,7 +1941,8 @@
                     <div class="mb-10 {{ $isAdmin ? 'group/cat' : '' }}"
                          data-scope-category="{{ $category }}"
                          @if($isAdmin)
-                         draggable="true"
+                         {{-- Not draggable while its header is being edited, or the text can't be selected. --}}
+                         :draggable="catEditing === @js($category) ? 'false' : 'true'"
                          @dragstart.self="$event.dataTransfer.setData('category', @js($category)); $event.dataTransfer.effectAllowed = 'move'"
                          @dragover.prevent="catDragOver = @js($category)"
                          @dragleave.self="catDragOver = null"
@@ -1903,9 +1950,24 @@
                          :class="{ 'border-2 border-brand border-dashed rounded-xl p-4 -m-4': catDragOver === @js($category) }"
                          @endif>
                         <h3 class="text-sm font-bold text-brand tracking-[0.15em] uppercase mb-5 flex items-center gap-3">
-                            {{ $category ?: 'GENERAL' }}
                             @if($isAdmin)
-                                <span class="cursor-grab active:cursor-grabbing text-gray-300 hover:text-gray-500 opacity-0 group-hover/cat:opacity-100 transition-opacity">
+                                <span x-show="catEditing !== @js($category)"
+                                      @click="startCatEdit(@js($category)); $nextTick(() => { const input = $el.nextElementSibling; input.focus(); input.select(); })"
+                                      title="Click to rename"
+                                      class="cursor-text rounded px-1 -mx-1 hover:bg-brand/10 transition-colors">{{ $category ?: 'GENERAL' }}</span>
+                                <input x-cloak
+                                       x-show="catEditing === @js($category)"
+                                       x-model="catName"
+                                       @keydown.enter.prevent="saveCatEdit()"
+                                       @keydown.escape.prevent="catEditing = null"
+                                       @blur="saveCatEdit()"
+                                       type="text" maxlength="255"
+                                       class="flex-1 min-w-0 max-w-xl text-sm font-bold text-brand tracking-[0.15em] bg-white border border-brand/40 rounded px-2 py-1 focus:outline-none focus:ring-2 focus:ring-brand/30">
+                            @else
+                                {{ $category ?: 'GENERAL' }}
+                            @endif
+                            @if($isAdmin)
+                                <span x-show="catEditing !== @js($category)" class="cursor-grab active:cursor-grabbing text-gray-300 hover:text-gray-500 opacity-0 group-hover/cat:opacity-100 transition-opacity">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8h16M4 16h16"/></svg>
                                 </span>
                             @endif

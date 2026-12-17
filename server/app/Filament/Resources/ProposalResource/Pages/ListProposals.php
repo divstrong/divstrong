@@ -4,6 +4,7 @@ namespace App\Filament\Resources\ProposalResource\Pages;
 
 use App\Filament\Resources\ProposalResource;
 use App\Models\Client;
+use App\Models\Prospect;
 use App\Models\Setting;
 use App\Services\ClientProposalBuilder;
 use App\Support\EngagementMix;
@@ -47,7 +48,7 @@ class ListProposals extends ListRecords
     }
 
     /**
-     * Pick a client, describe the project, size the engagement — Claude drafts
+     * Pick a client or prospect, describe the project, size the engagement — Claude drafts
      * the overview, splits the scope into sprints, and lands an editable draft
      * with its Investment rows and payment milestones already in place.
      */
@@ -61,8 +62,11 @@ class ListProposals extends ListRecords
             ->modalWidth(Width::TwoExtraLarge)
             ->modalSubmitActionLabel('Generate Proposal')
             ->form([
+                ProposalResource::recipientTypeField(),
+
                 Forms\Components\Select::make('client_id')
                     ->label('Client')
+                    ->visible(fn (callable $get) => $get('recipient_type') !== 'prospect')
                     ->required()
                     ->native(false)
                     ->searchable()
@@ -100,6 +104,24 @@ class ListProposals extends ListRecords
                     ])
                     ->createOptionUsing(fn (array $data): int => Client::create($data)->id)
                     ->helperText('Search by name, company, or email.'),
+
+                Forms\Components\Select::make('prospect_id')
+                    ->label('Prospect')
+                    ->visible(fn (callable $get) => $get('recipient_type') === 'prospect')
+                    ->required()
+                    ->native(false)
+                    ->searchable()
+                    ->preload()
+                    ->options(fn () => static::clientOptions(Prospect::unconverted()->latest()->limit(50)->get()))
+                    ->getSearchResultsUsing(fn (string $search) => static::clientOptions(
+                        Prospect::unconverted()->search($search)->orderBy('company')->limit(50)->get()
+                    ))
+                    ->getOptionLabelUsing(fn ($value) => ($prospect = Prospect::find($value))
+                        ? static::clientLabel($prospect)
+                        : null)
+                    ->createOptionForm(ProposalResource::prospectFields())
+                    ->createOptionUsing(fn (array $data): int => ProposalResource::createProspect($data)->id)
+                    ->helperText('Search by name, company, or email. Converting them to a client later moves the proposal too.'),
 
                 Forms\Components\TextInput::make('project_title')
                     ->label('Project Title')
@@ -154,13 +176,15 @@ class ListProposals extends ListRecords
                     ->columnSpanFull(),
             ])
             ->action(function (array $data) {
-                $client = Client::find($data['client_id'] ?? null);
+                $client = ($data['recipient_type'] ?? 'client') === 'prospect'
+                    ? Prospect::find($data['prospect_id'] ?? null)
+                    : Client::find($data['client_id'] ?? null);
 
                 if (! $client) {
                     Notification::make()
                         ->danger()
-                        ->title('Client not found')
-                        ->body('Pick a client before generating the proposal.')
+                        ->title('Client or prospect not found')
+                        ->body('Pick who the proposal is for before generating it.')
                         ->send();
 
                     return;
@@ -190,7 +214,7 @@ class ListProposals extends ListRecords
                     return redirect(ProposalResource::getUrl('edit', ['record' => $proposal]));
                 } catch (\Throwable $e) {
                     Log::error('Client proposal generation failed', [
-                        'client_id' => $client->id,
+                        $client instanceof Prospect ? 'prospect_id' : 'client_id' => $client->id,
                         'sprints' => $mix->sprints,
                         'days' => $mix->days,
                         'hours' => $mix->hours,
@@ -206,17 +230,22 @@ class ListProposals extends ListRecords
             });
     }
 
-    /** @param  \Illuminate\Support\Collection<int, Client>  $clients */
+    /** @param  \Illuminate\Support\Collection<int, Client|Prospect>  $clients */
     public static function clientOptions($clients): array
     {
-        return $clients->mapWithKeys(fn (Client $client) => [
+        return $clients->mapWithKeys(fn (Client|Prospect $client) => [
             $client->id => static::clientLabel($client),
         ])->all();
     }
 
     /** "Dana Reyes — Northside HVAC" */
-    public static function clientLabel(Client $client): string
+    public static function clientLabel(Client|Prospect $client): string
     {
+        // Discovery can find an agency before it finds a person, so prospects may be unnamed.
+        if (blank($client->name)) {
+            return (string) ($client->company ?: ($client->email ?: "Prospect #{$client->id}"));
+        }
+
         return $client->company && $client->company !== $client->name
             ? "{$client->name} — {$client->company}"
             : (string) $client->name;

@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Mail\ProposalStatusChanged;
 use App\Models\Client;
 use App\Models\Proposal;
+use App\Models\Prospect;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -47,6 +48,7 @@ class ProposalController extends Controller
     {
         $data = $request->validate([
             'client_id' => ['nullable', 'exists:clients,id'],
+            'prospect_id' => ['nullable', 'exists:prospects,id', 'prohibits:client_id'],
             'client_name' => ['nullable', 'string', 'max:255'],
             'client_email' => ['nullable', 'email', 'max:255'],
             'client_company' => ['nullable', 'string', 'max:255'],
@@ -60,12 +62,17 @@ class ProposalController extends Controller
             'discount_value' => ['nullable', 'numeric', 'min:0'],
         ]);
 
-        if (!empty($data['client_id'])) {
-            $client = Client::find($data['client_id']);
-            if ($client) {
-                $data['client_name'] = $data['client_name'] ?? $client->name;
-                $data['client_email'] = $data['client_email'] ?? $client->email;
-                $data['client_company'] = $data['client_company'] ?? $client->company;
+        $recipient = match (true) {
+            !empty($data['client_id']) => Client::find($data['client_id']),
+            !empty($data['prospect_id']) => Prospect::find($data['prospect_id']),
+            default => null,
+        };
+
+        if ($recipient) {
+            $contact = Proposal::contactDetailsFrom($recipient);
+
+            foreach (['client_name', 'client_email', 'client_company'] as $field) {
+                $data[$field] = $data[$field] ?? $contact[$field];
             }
         }
 
@@ -84,6 +91,7 @@ class ProposalController extends Controller
     {
         $data = $request->validate([
             'client_id' => ['nullable', 'exists:clients,id'],
+            'prospect_id' => ['nullable', 'exists:prospects,id', 'prohibits:client_id'],
             'client_name' => ['nullable', 'string', 'max:255'],
             'client_email' => ['nullable', 'email', 'max:255'],
             'client_company' => ['nullable', 'string', 'max:255'],
@@ -263,6 +271,7 @@ class ProposalController extends Controller
     {
         return array_merge($this->presentSummary($p), [
             'client_id' => $p->client_id,
+            'prospect_id' => $p->prospect_id,
             'client_email' => $p->client_email,
             'client_domain' => $p->client_domain,
             'introduction' => $p->introduction,

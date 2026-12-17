@@ -190,6 +190,12 @@ class Prospect extends Model
         return $this->belongsTo(Client::class, 'client_id');
     }
 
+    /** Proposals written for them while still a prospect; conversion moves these to the client. */
+    public function proposals(): HasMany
+    {
+        return $this->hasMany(Proposal::class);
+    }
+
     public function activities(): HasMany
     {
         return $this->hasMany(ProspectActivity::class, 'prospect_id')->latest('occurred_at');
@@ -217,6 +223,29 @@ class Prospect extends Model
             ."(select max(s.occurred_at) from prospect_activities s where s.prospect_id = {$table}.id and s.type = ?)",
             [ProspectActivity::EMAIL_BOUNCED, ProspectActivity::EMAIL_SENT],
         );
+    }
+
+    /** Prospects who have not become clients — the ones a proposal can be assigned to. */
+    public function scopeUnconverted(Builder $query): Builder
+    {
+        return $query->whereNull('client_id');
+    }
+
+    /** Match on name, company or email — what the proposal pickers search by. */
+    public function scopeSearch(Builder $query, string $search): Builder
+    {
+        return $query->where(fn (Builder $q) => $q
+            ->where('name', 'like', "%{$search}%")
+            ->orWhere('company', 'like', "%{$search}%")
+            ->orWhere('email', 'like', "%{$search}%"));
+    }
+
+    /** Website without its scheme, the form clients and proposals store. */
+    public function domain(): ?string
+    {
+        return $this->website
+            ? preg_replace('~^https?://~i', '', rtrim($this->website, '/'))
+            : null;
     }
 
     public function isConverted(): bool

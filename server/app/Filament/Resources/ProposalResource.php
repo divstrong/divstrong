@@ -7,6 +7,7 @@ use App\Filament\Resources\ProposalResource\Pages;
 use App\Mail\ProposalSent;
 use App\Models\Proposal;
 use App\Models\Client;
+use App\Models\Prospect;
 use App\Models\Role;
 use App\Models\ScopeLibrary;
 use App\Models\ServiceLibrary;
@@ -47,6 +48,58 @@ class ProposalResource extends Resource
 
     protected static ?int $navigationSort = 2;
 
+    /**
+     * Client or prospect? Decides which of the two pickers beside it shows. Never saved —
+     * which of client_id / prospect_id is filled is the stored answer.
+     */
+    public static function recipientTypeField(): Forms\Components\ToggleButtons
+    {
+        return Forms\Components\ToggleButtons::make('recipient_type')
+            ->label('Proposal For')
+            ->options(['client' => 'Client', 'prospect' => 'Prospect'])
+            ->icons(['client' => 'heroicon-o-building-office', 'prospect' => 'heroicon-o-viewfinder-circle'])
+            ->default('client')
+            ->inline()
+            ->required()
+            ->live();
+    }
+
+    /** @return array<int, Forms\Components\TextInput> quick-add fields for a new prospect */
+    public static function prospectFields(): array
+    {
+        return [
+            Forms\Components\TextInput::make('name')
+                ->required()
+                ->maxLength(255),
+            Forms\Components\TextInput::make('email')
+                ->email()
+                ->required()
+                ->maxLength(255),
+            Forms\Components\TextInput::make('company')
+                ->maxLength(255),
+            Forms\Components\TextInput::make('phone')
+                ->tel()
+                ->maxLength(255),
+            Forms\Components\TextInput::make('website')
+                ->url()
+                ->maxLength(255)
+                ->placeholder('https://'),
+        ];
+    }
+
+    /** Someone we are already proposing to is a qualified, direct-buying lead. */
+    public static function createProspect(array $data): Prospect
+    {
+        return Prospect::create([
+            ...$data,
+            'segment' => Prospect::SEGMENT_CLIENT,
+            'status' => 'qualified',
+            'lead_status' => Prospect::LEAD_QUALIFIED,
+            'source' => 'Proposal',
+            'assigned_to' => Auth::id(),
+        ]);
+    }
+
     public static function form(Schema $schema): Schema
     {
         return $schema
@@ -62,11 +115,19 @@ class ProposalResource extends Resource
                         Tab::make('Cover Page')
                             ->icon('heroicon-o-document-text')
                             ->schema([
-                                Section::make('Client Information')
+                                Section::make('Client / Prospect Information')
                                     ->columns(2)
                                     ->schema([
+                                        static::recipientTypeField()
+                                            ->dehydrated(false)
+                                            ->afterStateHydrated(fn (Forms\Components\ToggleButtons $component, ?Proposal $record) => $component
+                                                ->state($record?->prospect_id ? 'prospect' : 'client')),
                                         Forms\Components\Select::make('client_id')
                                             ->label('Client')
+                                            ->visible(fn (callable $get) => $get('recipient_type') !== 'prospect')
+                                            // Saved as null while hidden, so switching sides lets go of the old one.
+                                            ->dehydratedWhenHidden()
+                                            ->dehydrateStateUsing(fn ($state, callable $get) => $get('recipient_type') !== 'prospect' ? $state : null)
                                             ->relationship('client', 'name')
                                             ->getOptionLabelFromRecordUsing(fn (Client $record) => Pages\ListProposals::clientLabel($record))
                                             ->searchable(['name', 'company', 'email'])
@@ -76,10 +137,7 @@ class ProposalResource extends Resource
                                                 if ($state) {
                                                     $client = Client::find($state);
                                                     if ($client) {
-                                                        $set('client_name', $client->name);
-                                                        $set('client_email', $client->email);
-                                                        $set('client_company', $client->company);
-                                                        $set('client_domain', $client->domain);
+                                                        static::fillContactDetails($client, $set);
                                                     }
                                                 }
                                             })
@@ -102,12 +160,33 @@ class ProposalResource extends Resource
                                             ])
                                             ->createOptionUsing(function (array $data, callable $set): int {
                                                 $client = Client::create($data);
-                                                $set('client_name', $client->name);
-                                                $set('client_email', $client->email);
-                                                $set('client_company', $client->company);
-                                                $set('client_domain', $client->domain);
+                                                static::fillContactDetails($client, $set);
                                                 return $client->id;
                                             }),
+                                        Forms\Components\Select::make('prospect_id')
+                                            ->label('Prospect')
+                                            ->visible(fn (callable $get) => $get('recipient_type') === 'prospect')
+                                            ->required()
+                                            ->dehydratedWhenHidden()
+                                            ->dehydrateStateUsing(fn ($state, callable $get) => $get('recipient_type') === 'prospect' ? $state : null)
+                                            ->relationship('prospect', 'name', fn (Builder $query) => $query->unconverted())
+                                            ->getOptionLabelFromRecordUsing(fn (Prospect $record) => Pages\ListProposals::clientLabel($record))
+                                            ->searchable(['name', 'company', 'email'])
+                                            ->preload()
+                                            ->live()
+                                            ->afterStateUpdated(function ($state, callable $set) {
+                                                if ($prospect = $state ? Prospect::find($state) : null) {
+                                                    static::fillContactDetails($prospect, $set);
+                                                }
+                                            })
+                                            ->createOptionForm(static::prospectFields())
+                                            ->createOptionUsing(function (array $data, callable $set): int {
+                                                $prospect = static::createProspect($data);
+                                                static::fillContactDetails($prospect, $set);
+
+                                                return $prospect->id;
+                                            })
+                                            ->helperText('Converting them to a client later moves this proposal too.'),
                                         Forms\Components\Select::make('estimator_id')
                                             ->label('Estimator')
                                             ->options(function () {
@@ -533,6 +612,13 @@ class ProposalResource extends Resource
             ]);
     }
 
+    private static function fillContactDetails(Client|Prospect $recipient, callable $set): void
+    {
+        foreach (Proposal::contactDetailsFrom($recipient) as $field => $value) {
+            $set($field, $value);
+        }
+    }
+
     public static function table(Table $table): Table
     {
         return $table
@@ -542,9 +628,12 @@ class ProposalResource extends Resource
             ->defaultPaginationPageOption(50)
             ->columns([
                 Tables\Columns\TextColumn::make('client_name')
-                    ->label('Client')
+                    ->label('Client / Prospect')
                     ->weight('medium')
-                    ->description(fn (Proposal $record): ?string => $record->client_company ?: null)
+                    ->description(fn (Proposal $record): ?string => implode(' · ', array_filter([
+                        $record->client_company,
+                        $record->prospect_id ? 'Prospect' : null,
+                    ])) ?: null)
                     ->searchable(['client_name', 'client_company'])
                     ->sortable(),
                 Tables\Columns\TextColumn::make('total')

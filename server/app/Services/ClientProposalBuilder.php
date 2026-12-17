@@ -5,13 +5,14 @@ namespace App\Services;
 use App\Enums\ProposalStatus;
 use App\Models\Client;
 use App\Models\Proposal;
+use App\Models\Prospect;
 use App\Services\Concerns\AttachesProposalTerms;
 use App\Support\EngagementMix;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Turns a client plus a plain-English brief into a draft proposal: Claude
+ * Turns a client or prospect plus a plain-English brief into a draft proposal: Claude
  * writes the overview and splits the work into sprints, and this builder lands
  * that shape in the database — one Scope of Work category, one Investment row
  * and one payment milestone per sprint, plus a row each for any day-rate and
@@ -32,31 +33,30 @@ class ClientProposalBuilder
     }
 
     public function build(
-        Client $client,
+        Client|Prospect $client,
         EngagementMix $mix,
         ?string $projectTitle = null,
         ?int $userId = null,
     ): Proposal {
+        $contact = Proposal::contactDetailsFrom($client);
+
         $content = $this->claude->generateClientProposalContent([
-            'client_name' => $client->name,
+            'client_name' => $contact['client_name'],
             'client_company' => $client->company,
             'project_title' => $projectTitle,
         ], $mix);
 
         $userId ??= Auth::id();
 
-        return DB::transaction(function () use ($client, $content, $mix, $projectTitle, $userId) {
+        return DB::transaction(function () use ($client, $contact, $content, $mix, $projectTitle, $userId) {
             $proposal = Proposal::create([
                 'user_id' => $userId,
-                'client_id' => $client->id,
+                $client instanceof Prospect ? 'prospect_id' : 'client_id' => $client->id,
                 'project_title' => $projectTitle
-                    ?: ($content['project_title'] ?: ($client->company ?: $client->name) . ' Project'),
+                    ?: ($content['project_title'] ?: ($client->company ?: $contact['client_name']) . ' Project'),
                 'proposal_date' => now(),
                 'valid_until' => now()->addWeeks(self::VALID_FOR_WEEKS),
-                'client_name' => $client->name ?? '',
-                'client_email' => $client->email ?? '',
-                'client_company' => $client->company ?? '',
-                'client_domain' => $client->domain,
+                ...$contact,
                 'introduction' => $content['introduction'] ?? '',
                 'cost_notes' => $content['cost_notes'] ?: $this->defaultCostNotes($mix),
                 'overview_enabled' => true,

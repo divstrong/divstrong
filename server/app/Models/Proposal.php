@@ -14,7 +14,7 @@ use App\Models\ProposalTerm;
 class Proposal extends Model
 {
     protected $fillable = [
-        'uuid', 'user_id', 'estimator_id', 'client_id', 'proposal_date', 'client_name', 'client_email',
+        'uuid', 'user_id', 'estimator_id', 'client_id', 'prospect_id', 'proposal_date', 'client_name', 'client_email',
         'client_company', 'client_domain', 'project_title', 'rfp_number', 'cover_image',
         'introduction', 'overview_image', 'cost_notes', 'valid_until',
         'discount_enabled', 'discount_type', 'discount_value',
@@ -115,6 +115,52 @@ class Proposal extends Model
                 $proposal->uuid = $code;
             }
         });
+
+        // A proposal is for a client or a prospect, never both: assigning one clears the
+        // other. A prospect who has since converted resolves to the client they became, so
+        // a form left open across the conversion cannot put the proposal back.
+        static::saving(function (Proposal $proposal) {
+            if ($proposal->prospect_id && $proposal->isDirty('prospect_id')) {
+                $convertedTo = Prospect::whereKey($proposal->prospect_id)->value('client_id');
+
+                $proposal->client_id = $convertedTo;
+                $proposal->prospect_id = $convertedTo ? null : $proposal->prospect_id;
+            } elseif ($proposal->client_id && $proposal->isDirty('client_id')) {
+                $proposal->prospect_id = null;
+            }
+        });
+    }
+
+    /**
+     * The contact details a proposal copies from whoever it is for. They are a snapshot:
+     * the cover page and emails read these columns, not the linked record.
+     *
+     * @return array{client_name: string, client_email: string, client_company: ?string, client_domain: ?string}
+     */
+    public static function contactDetailsFrom(Client|Prospect $recipient): array
+    {
+        return [
+            // Prospects can lack a name or an email; these two columns are not nullable.
+            'client_name' => $recipient->name ?: ($recipient->company ?: ''),
+            'client_email' => $recipient->email ?? '',
+            'client_company' => $recipient->company,
+            'client_domain' => $recipient instanceof Prospect ? $recipient->domain() : $recipient->domain,
+        ];
+    }
+
+    /** Point the proposal at a client or a prospect and copy their contact details across. */
+    public function assignTo(Client|Prospect $recipient): void
+    {
+        $this->update([
+            $recipient instanceof Prospect ? 'prospect_id' : 'client_id' => $recipient->id,
+            ...static::contactDetailsFrom($recipient),
+        ]);
+    }
+
+    /** Whoever the proposal is for, client or prospect. */
+    public function recipient(): Client|Prospect|null
+    {
+        return $this->client ?? $this->prospect;
     }
 
     public function scopeForUser(Builder $query): Builder
@@ -144,6 +190,11 @@ class Proposal extends Model
     public function client(): BelongsTo
     {
         return $this->belongsTo(Client::class);
+    }
+
+    public function prospect(): BelongsTo
+    {
+        return $this->belongsTo(Prospect::class);
     }
 
     public function scopeItems(): HasMany

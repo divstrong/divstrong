@@ -107,7 +107,7 @@ class EditProspect extends EditRecord
             ->visible(fn () => ! ($this->getRecord()?->isConverted() ?? true))
             ->requiresConfirmation()
             ->modalHeading('Convert Prospect to Client')
-            ->modalDescription('Creates a client record from this prospect. The prospect stays here, linked, so its email history is not lost.')
+            ->modalDescription('Creates a client record from this prospect and moves their proposals to it. The prospect stays here, linked, so its email history is not lost.')
             ->modalSubmitActionLabel('Convert')
             ->action(function () {
                 $record = $this->getRecord();
@@ -131,9 +131,7 @@ class EditProspect extends EditRecord
                     'phone' => $record->phone,
                     'company' => $record->company,
                     // Client stores a bare domain and renders it behind https://.
-                    'domain' => $record->website
-                        ? preg_replace('~^https?://~i', '', rtrim($record->website, '/'))
-                        : null,
+                    'domain' => $record->domain(),
                     'address1' => $record->address1,
                     'address2' => $record->address2,
                     'city' => $record->city,
@@ -149,6 +147,9 @@ class EditProspect extends EditRecord
                     'status' => 'won',
                     'lead_status' => Prospect::LEAD_QUALIFIED,
                 ]);
+
+                // Their proposals follow them, so the client's Proposals tab starts complete.
+                $record->proposals()->update(['client_id' => $client->id, 'prospect_id' => null]);
 
                 ProspectActivity::record([
                     'prospect_id' => $record->id,

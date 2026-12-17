@@ -7,6 +7,7 @@ use App\Mail\ProposalShared;
 use App\Mail\ProposalStatusChanged;
 use App\Models\Client;
 use App\Models\Proposal;
+use App\Models\Prospect;
 use App\Models\ProposalRoadmapPhase;
 use App\Models\ProposalScopeItem;
 use App\Models\PortfolioItem;
@@ -120,7 +121,7 @@ class ProposalView extends Component
     public function mount(string $uuid): void
     {
         $this->proposal = Proposal::where('uuid', $uuid)
-            ->with(['scopeItems', 'costItems', 'milestones', 'terms', 'client', 'roadmapPhases', 'projectReferences', 'portfolioItems', 'teamMembers'])
+            ->with(['scopeItems', 'costItems', 'milestones', 'terms', 'client', 'prospect', 'roadmapPhases', 'projectReferences', 'portfolioItems', 'teamMembers'])
             ->firstOrFail();
 
         $this->accepted = $this->proposal->status === ProposalStatus::Accepted;
@@ -177,15 +178,67 @@ class ProposalView extends Component
 
         $client = Client::find($value);
         if ($client) {
-            $this->proposal->update([
-                'client_id' => $client->id,
-                'client_name' => $client->name,
-                'client_email' => $client->email,
-                'client_company' => $client->company,
-                'client_domain' => $client->domain,
-            ]);
+            $this->proposal->assignTo($client);
             $this->proposal->refresh();
         }
+    }
+
+    /** The picker's Prospects tab: assign somebody who is not a client yet. */
+    public function assignProspect(int $prospectId): void
+    {
+        if (! Auth::check()) return;
+
+        $prospect = Prospect::unconverted()->find($prospectId);
+        if ($prospect) {
+            $this->proposal->assignTo($prospect);
+            $this->proposal->refresh();
+            // Cleared so picking the previous client again still registers as a change.
+            $this->editingClientId = null;
+        }
+    }
+
+    /**
+     * Prospects for the picker, newest first. Searched on demand rather than sent with the
+     * page like clients are: discovery runs can make that list very long.
+     *
+     * @return array<int, array{type: string, id: int, label: string, detail: string}>
+     */
+    #[Renderless]
+    public function searchProspects(string $search = ''): array
+    {
+        if (! Auth::check()) return [];
+
+        return Prospect::unconverted()
+            ->when(trim($search) !== '', fn ($query) => $query->search(trim($search)))
+            ->latest()
+            ->limit(50)
+            ->get()
+            ->map(fn (Prospect $prospect) => static::pickerOption($prospect))
+            ->all();
+    }
+
+    /** @return array{type: string, id: int, label: string, detail: string} */
+    protected static function pickerOption(Client|Prospect $recipient): array
+    {
+        return [
+            'type' => $recipient instanceof Prospect ? 'prospect' : 'client',
+            'id' => $recipient->id,
+            'label' => $recipient->company ?: ($recipient->name ?: ($recipient->email ?: 'Unnamed')),
+            'detail' => collect([$recipient->company ? $recipient->name : null, $recipient->email])->filter()->implode(' · '),
+        ];
+    }
+
+    /** Who the proposal is for now, in the picker's shape. */
+    public function getCurrentRecipientProperty(): ?array
+    {
+        $recipient = $this->proposal->recipient();
+
+        return $recipient ? static::pickerOption($recipient) : null;
+    }
+
+    public function getClientOptionsProperty(): array
+    {
+        return $this->clients->map(fn (Client $client) => static::pickerOption($client))->values()->all();
     }
 
     public function updatedEditingProjectTitle($value): void
@@ -792,6 +845,29 @@ class ProposalView extends Component
         foreach ($orderedIds as $index => $id) {
             $this->proposal->scopeItems()->where('id', $id)->update(['sort_order' => $index]);
         }
+
+        $this->proposal->load('scopeItems');
+    }
+
+    /**
+     * A section is only the category string its items share, so renaming one
+     * means rewriting that string on every item in it. Renaming onto a name
+     * another section already uses merges the two.
+     */
+    public function renameScopeCategory(string $from, string $to): void
+    {
+        if (! $this->isAdmin) return;
+
+        $to = mb_substr(trim($to), 0, 255);
+        if ($to === '' || $to === $from) return;
+
+        $this->proposal->scopeItems()
+            ->when(
+                $from === '',
+                fn ($query) => $query->where(fn ($q) => $q->whereNull('category')->orWhere('category', '')),
+                fn ($query) => $query->where('category', $from),
+            )
+            ->update(['category' => $to]);
 
         $this->proposal->load('scopeItems');
     }

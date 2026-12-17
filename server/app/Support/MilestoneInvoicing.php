@@ -29,7 +29,7 @@ class MilestoneInvoicing
     public function __construct(private PayPalInvoicing $invoicing) {}
 
     /** @return array{line1: ?string, line2: ?string, city: ?string, state: ?string, zip: ?string}|null */
-    public static function addressOf(?\App\Models\Client $client): ?array
+    public static function addressOf(\App\Models\Client|\App\Models\Prospect|null $client): ?array
     {
         return $client && filled($client->address1) ? [
             'line1' => $client->address1,
@@ -79,9 +79,9 @@ class MilestoneInvoicing
         }
 
         $title = $proposal->project_title ?: 'Proposal ' . $proposal->uuid;
-        $client = $proposal->client;
+        $client = $proposal->recipient();
 
-        // The customer billed is always the client assigned to the project, whoever asked for
+        // The customer billed is always the client (or prospect) assigned to the project, whoever asked for
         // the invoice; the addresses typed in are copied. Only when the client has no email on
         // file does the first typed address stand in as the billed one. Our own addresses are
         // dropped: PayPal already copies the account, and refuses its own address as a CC.
@@ -103,7 +103,7 @@ class MilestoneInvoicing
         $created = $this->invoicing->create([
             'business_name' => ($client?->company ?: $proposal->client_company) ?: null,
             'contact_name' => $client?->name ?: $proposal->client_name,
-            'address' => self::addressOf($proposal->client),
+            'address' => self::addressOf($client),
             'reference' => 'Proposal ' . $proposal->uuid,
             'currency' => 'USD',
             'amount' => $amount,
